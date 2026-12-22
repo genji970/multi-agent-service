@@ -1,0 +1,12 @@
+**
+!agent_core/
+!agent_core/*.py
+!requirements.lock
+!frontend/
+!frontend/*.json
+!frontend/index.html
+!frontend/style.css
+!frontend/main.tsx
+
+!scripts/
+!scripts/import_sqlite.py
