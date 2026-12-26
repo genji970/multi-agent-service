@@ -1,12 +1,77 @@
+# Local credentials and shared files
 .env
 .env.*
 !.env.example
-.venv/
+mcp_files/
+
+# Python environments, bytecode and packaging
+.venv*/
+venv/
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.coverage
-data/
-frontend/node_modules/
-frontend/dist/
+*.egg-info/
+build/
+dist/
+
+# Test, lint and tool caches
+.cache/
 .ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Node and TypeScript
+node_modules/
+.vite/
+*.tsbuildinfo
+coverage/
+
+# Local database, training data and model artifacts
+data/
+/pgdata/
+/datasets/
+/outputs/
+/runs/
+checkpoints/
+checkpoint-[0-9]*/
+wandb/
+huggingface_cache/
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.gguf
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*-wal
+*.sqlite*-shm
+
+# Runtime files (keep dependency lockfiles)
+logs/
+*.log
+*.log.*
+*.pid
+*.sock
+train.lock
+sync.lock
+/tmp/
+/temp/
+*.tmp
+*.temp
+*.part
+*.incomplete
+
+# Editor and OS temporary files
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

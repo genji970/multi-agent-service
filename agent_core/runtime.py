@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import prompt
 from .gateway import (
     BaseModelGateway,
     ModelResponse,
@@ -45,9 +46,7 @@ class InvalidModelResponse(AgentError):
 class AgentConfig:
     name: str = "default_agent"
 
-    system_prompt: str = (
-        "Help the user achieve their goal. Report only work you actually performed."
-    )
+    system_prompt: str = prompt.DEFAULT
     max_steps: int = 8
     max_tool_calls: int = 12
     max_tokens: int = 30000

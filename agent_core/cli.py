@@ -1,10 +1,11 @@
 import argparse
 import asyncio
-import os
 
 from dotenv import load_dotenv
 
-from .team import execute, fresh, make_gateway
+from .providers import make_gateway
+from .settings import settings
+from .team import execute, fresh
 
 
 async def main():
@@ -13,8 +14,8 @@ async def main():
     parser.add_argument("goal")
     parser.add_argument("--live", action="store_true")
     args = parser.parse_args()
-    model = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
-    gateway = make_gateway("", model) if args.live else None
+    model = settings.model
+    gateway = make_gateway() if args.live else None
     run = fresh(args.goal, "live" if gateway else "demo", model)
     try:
         await execute(run, gateway=gateway)

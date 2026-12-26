@@ -2,6 +2,7 @@
 !agent_core/
 !agent_core/*.py
 !requirements.lock
+!config.sh
 !frontend/
 !frontend/*.json
 !frontend/index.html
@@ -10,3 +11,11 @@
 
 !scripts/
 !scripts/import_sqlite.py
+!compose.yaml
+!.env.example
+!scripts/init_env.py
+!scripts/serve_local.sh
+!scripts/train.py
+!ours/
+!ours/*.py
+!requirements-train.txt

@@ -1,7 +1,7 @@
 name: Orbit
 on:
   push:
-    branches: [main]
+    branches: [main, master]
     tags: ['v*']
   pull_request:
 permissions:
@@ -32,6 +32,9 @@ jobs:
       - run: python -m unittest discover -v
       - run: |
           docker compose up -d --build --wait --wait-timeout 120
+          docker compose exec -T orbit test ! -f /app/.env
+          docker compose exec -T orbit test -f /app/deploy/.env.example
+          docker compose exec -T orbit test -f /app/deploy/scripts/init_env.py
           curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:3000/health
           curl -fsS http://127.0.0.1:3000/ | grep 'id="root"'
   publish:

@@ -5,6 +5,7 @@ import secrets
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
+(root / "mcp_files").mkdir(exist_ok=True)
 text = (
     (root / ".env.example")
     .read_text()

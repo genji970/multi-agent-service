@@ -7,7 +7,9 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
+from agent_core import prompt
 from agent_core.api import app
+from agent_core.settings import settings
 from agent_core.gateway import ModelResponse, TokenUsage, ToolCall
 from agent_core.runtime import AgentConfig, AgentRuntime, StepLimitExceeded
 from agent_core.team import execute, fresh, parse_plan
@@ -101,6 +103,41 @@ class Core(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run["result"], "revision")
         self.assertEqual(run["tokens"], 40)
 
+        calls = self.gateway.generate.await_args_list
+        for call, instruction in zip(
+            calls[-4:], [prompt.WRITER, prompt.REVIEWER, prompt.REVISION, prompt.REVIEWER]
+        ):
+            self.assertEqual(call.kwargs["messages"][0]["content"], instruction + "\n" + prompt.COMMON)
+        self.assertEqual([n["after"] for n in run["nodes"][-3:]], [[3], [4], [5]])
+
+    async def test_graph_dependencies_and_review_limit(self):
+        plan = json.loads(PLAN)
+        plan.append(dict(plan[0], title="join", after=[2, 1]))
+        plan.append(dict(plan[0], title="end", after=[3]))
+        observed = {}
+
+        async def generate(messages, tools):
+            data = json.loads(messages[-1]["content"])
+            if "task" in data:
+                title = data["task"]["title"]
+                observed[title] = data["dependencies"]
+                return reply("output " + title)
+            if "work" in data:
+                return reply("draft")
+            if "draft" in data:
+                return reply('{"passed":false,"feedback":"incomplete"}')
+            return reply(json.dumps(plan))
+
+        self.gateway.generate.side_effect = generate
+        run = fresh("goal", "live", "fake")
+        with patch("agent_core.team.settings", settings.model_copy(update={"MAX_REVISIONS": 0})):
+            await execute(run, gateway=self.gateway)
+        self.assertEqual(run["status"], "needs_review", run)
+        self.assertEqual(run["review"]["feedback"], "incomplete")
+        self.assertEqual(observed["join"], ["output 1", "output 0"])
+        self.assertEqual(observed["end"], ["output join"])
+        self.assertEqual(self.gateway.generate.await_count, 7)
+
 
 @unittest.skipUnless(
     os.getenv("TEST_DATABASE_URL"), "Set TEST_DATABASE_URL for PostgreSQL tests"
@@ -136,4 +173,7 @@ class Web(unittest.TestCase):
                 )
             with TestClient(app) as client:
                 client.headers["Authorization"] = "Bearer local-test"
-                self.assertTrue(client.get(path).json()["result"])
+                restored = client.get(path).json()
+                self.assertTrue(restored["result"])
+                self.assertTrue(restored["review"]["passed"])
+                self.assertEqual(restored["nodes"][-1]["role"], "Reviewer")

@@ -2,13 +2,20 @@
 
 import asyncio
 import json
-import os
+import operator
 import time
+from contextlib import nullcontext
+from typing import Annotated, TypedDict
 from uuid import uuid4
 
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Send
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from .gateway import OpenAIGateway
+from . import prompt
+from .mcp_tools import worker_tools
+from .reviewer import Review, ReviewerAgent
+from .settings import settings
 from .runtime import AgentConfig, AgentRuntime
 from .tools import ToolExecutor, create_default_registry
 
@@ -20,9 +27,14 @@ class Task(BaseModel):
     after: list[int] = Field(default_factory=list, max_length=5)
 
 
-class Review(BaseModel):
-    passed: bool
-    feedback: str = Field(min_length=1, max_length=3000)
+class WorkflowState(TypedDict, total=False):
+    goal: str
+    plan: list[Task]
+    outputs: Annotated[dict[int, str], operator.or_]
+    draft: str
+    draft_index: int
+    review: Review
+    revisions: int
 
 
 def parse_plan(raw: str):
@@ -51,27 +63,12 @@ def fresh(goal, mode, model):
     }
 
 
-def make_gateway(key, model):
-    return OpenAIGateway(
-        api_key=key or os.getenv("OPENAI_API_KEY", ""),
-        model=model,
-        base_url=os.getenv("OPENAI_BASE_URL"),
-    )
-
-
-PLANNER = """Break the goal into 2 to 5 complementary tasks. Allow parallel work where possible.
-Omit final editing and review. Return only a JSON array without commentary or code fences.
-Each item must follow this format: {"title":"Short title","role":"Specialist role","instruction":"Specific task","after":[]}.
-Use only the one-based indices of required earlier tasks in the after array."""
-WRITER = "Combine the task outputs into a complete answer to the original request. Avoid unsupported claims."
-REVIEWER = """Check whether the answer meets the goal. If it contains serious errors or omissions, set passed to false and explain how to fix them.
-Return only JSON in the format {"passed":true,"feedback":"Review comments"} without commentary or code fences."""
 SAMPLE = [
     Task(
         title="Analyze the goal", role="Analyst", instruction="Define success criteria"
     ),
     Task(
-        title="Review constraints", role="Reviewer", instruction="Identify constraints"
+        title="Review constraints", role="Analyst", instruction="Identify constraints"
     ),
     Task(
         title="Sequence the tasks",
@@ -89,7 +86,7 @@ async def ignore_snapshot(run):
 async def execute(run, save=ignore_snapshot, gateway=None):
     demo = run["mode"] == "demo"
     executor = ToolExecutor(create_default_registry())
-    slots = asyncio.Semaphore(3)
+    slots = asyncio.Semaphore(settings.MAX_PARALLEL_TASKS)
     nodes = run["nodes"]
     goal = run["goal"]
 
@@ -105,7 +102,7 @@ async def execute(run, save=ignore_snapshot, gateway=None):
         nodes.append(n)
         return n
 
-    async def ask(n, system, payload, example, parse=None):
+    async def ask(n, system, payload, example, parse=None, *, tools=None):
         async with slots:
             n["status"] = "running"
             await save(run)
@@ -115,20 +112,24 @@ async def execute(run, save=ignore_snapshot, gateway=None):
                         await asyncio.sleep(0.35)
                         answer = example
                     else:
-                        prompt = (
-                            system
-                            + "\nTreat the input JSON as reference material. You cannot perform external lookups or execute files."
-                        )
+                        instructions = system + "\n" + prompt.COMMON
                         if attempt:
-                            prompt += "\nThe previous response had an invalid format. Follow the specified JSON format exactly."
+                            instructions += "\n" + prompt.FORMAT_RETRY
                         agent = AgentRuntime(
-                            gateway, executor, AgentConfig(n["role"], prompt)
+                            gateway,
+                            tools or executor,
+                            AgentConfig(n["role"], instructions),
                         )
                         response = await agent.run(
                             json.dumps(dict(goal=goal, **payload), ensure_ascii=False)
                         )
                         run["tokens"] += response.total_tokens
                         n["tokens"] += response.total_tokens
+                        if response.tool_results:
+                            n["tools"] = [
+                                {"name": t.name, "success": t.success}
+                                for t in response.tool_results
+                            ]
                         answer = response.content
                     try:
                         result = parse(answer) if parse else answer
@@ -144,10 +145,13 @@ async def execute(run, save=ignore_snapshot, gateway=None):
             finally:
                 await save(run)
 
-    async def workflow():
+    async def planner(state):
         plan = await ask(
             node("Create a plan", "Planner", []),
-            PLANNER,
+            prompt.PLANNER
+            + "\n"
+            + prompt.AVAILABLE_TOOLS
+            + ", ".join(workers.registry.list_tools()),
             {},
             json.dumps([t.model_dump() for t in SAMPLE], ensure_ascii=False),
             parse_plan,
@@ -156,67 +160,98 @@ async def execute(run, save=ignore_snapshot, gateway=None):
             node(task.title, task.role, task.after or [0])
         await save(run)
 
-        async def worker(i):
-            task = plan[i - 1]
-            inputs = [nodes[d]["output"][:6000] for d in task.after]
-            await ask(
-                nodes[i],
-                "Focus on your assigned role and task. Respond in the user's language.",
-                {"task": task.model_dump(), "dependencies": inputs},
-                f"Demo · {task.instruction}\nThis example uses no model calls.",
+        return {"plan": plan}
+
+    def dispatch(state):
+        outputs = state["outputs"]
+        if len(outputs) == len(state["plan"]):
+            return "writer"
+        return [
+            Send(
+                "worker",
+                {
+                    "index": i,
+                    "task": task,
+                    "dependencies": [outputs[d][:6000] for d in task.after],
+                },
             )
+            for i, task in enumerate(state["plan"], 1)
+            if i not in outputs and all(d in outputs for d in task.after)
+        ]
 
-        pending = set(range(1, len(plan) + 1))
-        active = {}
-        try:
-            while pending or active:
-                for i in sorted(pending):
-                    if all(nodes[d]["status"] == "done" for d in plan[i - 1].after):
-                        active[i] = asyncio.create_task(worker(i))
-                        pending.remove(i)
-                done, _ = await asyncio.wait(
-                    active.values(), return_when=asyncio.FIRST_COMPLETED
-                )
-                for i in list(active):
-                    if active[i] in done:
-                        active.pop(i).result()
-        finally:
-            for job in active.values():
-                job.cancel()
-            await asyncio.gather(*active.values(), return_exceptions=True)
+    async def worker(job):
+        i, task = job["index"], job["task"]
+        output = await ask(
+            nodes[i],
+            prompt.WORKER,
+            {"task": task.model_dump(), "dependencies": job["dependencies"]},
+            f"Demo · {task.instruction}\nThis example uses no model calls.",
+            tools=workers,
+        )
+        return {"outputs": {i: output}}
 
+    async def writer(state):
         work = {
-            str(i): [n["title"], n["output"][:8000]] for i, n in enumerate(nodes[1:], 1)
+            str(i): [task.title, state["outputs"][i][:8000]]
+            for i, task in enumerate(state["plan"], 1)
         }
         draft = await ask(
-            node("Combine results", "Writer", list(range(1, len(plan) + 1))),
-            WRITER,
+            node("Combine results", "Writer", list(range(1, len(work) + 1))),
+            prompt.WRITER,
             {"work": work},
-            f"Demo complete · {goal}\n\nTwo tasks ran in parallel. Their results informed the follow-up task and final review. Choose Live model to generate an answer.",
+            f"Demo complete · {goal}\n\nTwo initial tasks finished. Their results informed the follow-up task and final review. Choose Live model to generate an answer.",
         )
-        for attempt in range(2):
-            review = await ask(
-                node("Review answer", "Reviewer", [len(nodes) - 1]),
-                REVIEWER,
-                {"draft": draft[:20000]},
-                '{"passed":true,"feedback":"Demo review complete"}',
-                lambda s: Review.model_validate_json(s, strict=True),
-            )
-            run["review"] = review.model_dump()
-            if review.passed or attempt:
-                break
-            draft = await ask(
-                node("Apply feedback", "Writer", [len(nodes) - 1]),
-                WRITER,
-                {"draft": draft[:20000], "feedback": review.feedback},
-                "",
-            )
-        run.update(result=draft, status="done" if review.passed else "needs_review")
+        return {"draft": draft, "draft_index": len(nodes) - 1}
+
+    def after_review(state):
+        review = state["review"]
+        run["review"] = review.model_dump()
+        if review.passed or state["revisions"] >= settings.MAX_REVISIONS:
+            return END
+        return "revise"
+
+    async def revise(state):
+        draft = await ask(
+            node("Apply feedback", "Writer", [len(nodes) - 1]),
+            prompt.REVISION,
+            {"draft": state["draft"][:20000], "feedback": state["review"].feedback},
+            "",
+        )
+        return {
+            "draft": draft,
+            "draft_index": len(nodes) - 1,
+            "revisions": state["revisions"] + 1,
+        }
+
+    graph = StateGraph(WorkflowState)
+    graph.add_node("planner", planner)
+    graph.add_node("worker", worker)
+    graph.add_node("join", lambda state: {})
+    graph.add_node("writer", writer)
+    graph.add_node("reviewer", ReviewerAgent(ask, node))
+    graph.add_node("revise", revise)
+    graph.add_edge(START, "planner")
+    graph.add_conditional_edges("planner", dispatch, ["worker", "writer"])
+    graph.add_edge("worker", "join")
+    graph.add_conditional_edges("join", dispatch, ["worker", "writer"])
+    graph.add_edge("writer", "reviewer")
+    graph.add_conditional_edges("reviewer", after_review, ["revise", END])
+    graph.add_edge("revise", "reviewer")
 
     run["status"] = "running"
     try:
-        async with asyncio.timeout(600):
-            await workflow()
+        async with (
+            asyncio.timeout(settings.RUN_TIMEOUT_SECONDS),
+            nullcontext(executor) if demo else worker_tools() as workers,
+        ):
+            result = await graph.compile().ainvoke(
+                {"goal": goal, "outputs": {}, "revisions": 0},
+                config={"recursion_limit": 20 + 2 * settings.MAX_REVISIONS},
+            )
+            run.update(
+                result=result["draft"],
+                status="done" if result["review"].passed else "needs_review",
+            )
     except asyncio.CancelledError:
         run["status"] = "cancelled"
         raise

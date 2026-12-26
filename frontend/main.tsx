@@ -21,6 +21,7 @@ type Step = {
   role: string;
   after: number[];
   output: string;
+  tools?: { name: string; success: boolean }[];
   status: string;
   tokens: number;
 };
@@ -51,7 +52,8 @@ function App() {
     [key, setKey] = useState(""),
     [model, setModel] = useState("");
   const [live, setLive] = useState(false),
-    [endpoint, setEndpoint] = useState("");
+    [endpoint, setEndpoint] = useState(""),
+    [local, setLocal] = useState(false);
   const [runs, setRuns] = useState<Item[]>([]),
     [id, select] = useState("");
   const [run, setRun] = useState<Run>(),
@@ -81,6 +83,7 @@ function App() {
       const info = await api();
       setRuns(info.runs);
       setEndpoint(info.endpoint);
+      setLocal(info.provider === "local");
       setModel(info.model);
       setLocked(false);
       fail("");
@@ -129,7 +132,7 @@ function App() {
         goal,
         mode: live ? "live" : "demo",
         model,
-        key: live ? key : "",
+        key: live && !local ? key : "",
       });
       setKey("");
       setGoal("");
@@ -267,20 +270,26 @@ function App() {
                     <input
                       aria-label="Model"
                       value={model}
-                      onChange={(e) => setModel(e.target.value)}
+                      readOnly
                     />
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      placeholder="API key for this run (leave blank to use the server key)"
-                      aria-label="API key"
-                      value={key}
-                      onChange={(e) => setKey(e.target.value)}
-                    />
-                    <p>
-                      Each run can make several billable model calls. Agents use
-                      your input without searching the web.
-                    </p>
+                    {local ? (
+                      <p>Local inference via SGLang</p>
+                    ) : (
+                      <>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        placeholder="API key for this run (leave blank to use the server key)"
+                        aria-label="API key"
+                        value={key}
+                        onChange={(e) => setKey(e.target.value)}
+                      />
+                      <p>
+                        Each run can make several billable model calls. Workers may
+                        send data from enabled MCP tools to the model.
+                      </p>
+                      </>
+                    )}
                   </>
                 ) : (
                   <p>
@@ -325,7 +334,6 @@ function App() {
                       onClick={() => {
                         setGoal(run.goal);
                         setLive(run.mode === "live");
-                        if (run.mode === "live") setModel(run.model);
                         select("");
                       }}
                     >
@@ -368,6 +376,9 @@ function App() {
                       </div>
                       <small>{labels[n.status]}</small>
                     </summary>
+                    {n.tools?.map((t, j) => (
+                      <p key={j}>MCP · {t.name} · {t.success ? "Success" : "Failed"}</p>
+                    ))}
                     <pre>{n.output || "No output yet."}</pre>
                   </details>
                 ))}

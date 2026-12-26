@@ -24,9 +24,15 @@ services:
     environment:
       DATABASE_URL: postgresql://orbit:${POSTGRES_PASSWORD}@postgres:5432/orbit
       APP_TOKEN: ${APP_TOKEN:?Set APP_TOKEN in .env}
-      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      SGLANG_API_KEY: ${SGLANG_API_KEY:-}
+      MCP_GITHUB_TOKEN: ${MCP_GITHUB_TOKEN:-}
+      MCP_DATABASE_URL: ${MCP_DATABASE_URL:-}
+    volumes:
+      - ./mcp_files:/app/mcp_files:ro
+      - ./config.sh:/app/config.sh:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
 volumes:
   pgdata:

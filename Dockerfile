@@ -10,6 +10,11 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY requirements.lock .
 RUN pip install --no-cache-dir -r requirements.lock && useradd --create-home --uid 10001 orbit
+COPY config.sh ./
+COPY compose.yaml .env.example requirements-train.txt ./deploy/
+COPY scripts/init_env.py scripts/serve_local.sh scripts/train.py ./deploy/scripts/
+COPY ours/ ./deploy/ours/
+COPY agent_core/__init__.py agent_core/settings.py ./deploy/agent_core/
 COPY agent_core/ ./agent_core/
 COPY scripts/import_sqlite.py ./scripts/
 COPY --from=web /ui/dist ./frontend/dist

@@ -11,7 +11,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr
 
 from .store import Store
-from .team import execute, fresh, make_gateway
+from .providers import make_gateway
+from .settings import settings
+from .team import execute, fresh
 
 load_dotenv()
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,8 +67,9 @@ async def health():
 async def recent(state=AUTH):
     return {
         "runs": await state.store.recent(),
-        "model": os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
-        "endpoint": os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1",
+        "model": settings.model,
+        "endpoint": settings.endpoint,
+        "provider": settings.MODEL_PROVIDER,
     }
 
 
@@ -80,18 +83,20 @@ async def detail(key: str, state=AUTH):
 
 @app.post("/api/runs", status_code=202)
 async def start(body: Start, state=AUTH):
-    if len(state.jobs) >= 3:
+    if len(state.jobs) >= settings.MAX_ACTIVE_RUNS:
         raise HTTPException(
-            429, "Three runs are already active. Wait for one to finish."
+            429, "Run limit reached. Wait for one to finish."
         )
     if not body.goal.strip() or "\x00" in body.goal + body.model:
         raise HTTPException(400, "Enter a goal.")
-    model = body.model.strip() or os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+    model = settings.model
+    if body.mode == "live" and body.model.strip() not in ("", model):
+        raise HTTPException(400, "Model selection is controlled by config.sh.")
     gateway = None
     if body.mode == "live":
         try:
             gateway = make_gateway(
-                body.key.get_secret_value() if body.key else "", model
+                body.key.get_secret_value() if body.key else ""
             )
         except Exception:  # noqa: BLE001 - hide provider details at the API boundary
             raise HTTPException(400, "Check the model and API key settings.") from None
